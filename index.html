@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cloud Climber</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b1020; }
+  body { display: flex; align-items: center; justify-content: center; font-family: "Courier New", monospace; }
+  canvas { display: block; max-width: 100vw; max-height: 100vh; border: 2px solid #3ef4ff;
+           box-shadow: 0 0 24px #3ef4ff66; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="game" width="400" height="640"></canvas>
+<script>
+// =====================================================================
+// CLOUD CLIMBER - an endless vertical jumper.
+// The robot bounces automatically when it lands on a cloud.
+// Steer with LEFT/RIGHT arrows (or A/D), or hold the left/right half of
+// the screen. Go off one side and you come back on the other.
+// Climb as high as you can. Fall off the bottom and it's game over.
+// =====================================================================
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const W = canvas.width, H = canvas.height;
+
+// ---------- Game settings (try changing these!) ----------
+const GRAVITY = 0.32;
+const BOUNCE = -11.5;        // jump strength when landing on a cloud
+const MOVE_SPEED = 5;        // left/right speed
+const CLOUD_W = 70, CLOUD_H = 14;
+const CLOUD_GAP_MIN = 60, CLOUD_GAP_MAX = 120;   // vertical space between clouds
+const SPRING_CHANCE = 0.08;  // chance a cloud has a super-bounce spring
+
+const CYAN = "#3ef4ff", NEON_GREEN = "#39ff88", NEON_PINK = "#ff3ec8", NAVY = "#0b1020";
+
+// ---------- Game state ----------
+let state = "ready";         // "ready", "playing", "over"
+let robot, clouds, cameraY, score, best = 0, frame = 0;
+const keys = { left: false, right: false };
+
+function resetGame() {
+  robot = { x: W / 2, y: H - 120, vx: 0, vy: 0, w: 30, h: 30 };
+  clouds = [];
+  cameraY = 0;               // how far the screen has scrolled up
+  score = 0;
+  frame = 0;
+  // A wide starting cloud under the robot, then random clouds going up
+  clouds.push({ x: W / 2 - 50, y: H - 60, w: 100, spring: false });
+  let y = H - 60;
+  while (y > -H) { y -= randomGap(); clouds.push(makeCloud(y)); }
+}
+
+function randomGap() { return CLOUD_GAP_MIN + Math.random() * (CLOUD_GAP_MAX - CLOUD_GAP_MIN); }
+function makeCloud(y) {
+  return { x: Math.random() * (W - CLOUD_W), y: y, w: CLOUD_W, spring: Math.random() < SPRING_CHANCE };
+}
+
+// ---------- Input ----------
+document.addEventListener("keydown", e => {
+  if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = true;
+  if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = true;
+  if (e.code === "Space" || e.code === "Enter") { e.preventDefault(); startOrRestart(); }
+  if (e.code.startsWith("Arrow")) e.preventDefault();
+  if (state === "ready" && (keys.left || keys.right)) startOrRestart();
+});
+document.addEventListener("keyup", e => {
+  if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = false;
+  if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = false;
+});
+// Touch / mouse: hold the left or right half of the game
+canvas.addEventListener("pointerdown", e => {
+  startOrRestart();
+  const rect = canvas.getBoundingClientRect();
+  const side = (e.clientX - rect.left) / rect.width < 0.5 ? "left" : "right";
+  keys[side] = true;
+});
+window.addEventListener("pointerup", () => { keys.left = false; keys.right = false; });
+
+function startOrRestart() {
+  if (state === "ready") { state = "playing"; robot.vy = BOUNCE; }
+  else if (state === "over" && frame > 30) { resetGame(); state = "ready"; }
+}
+
+// ---------- Sound (made in code, no files) ----------
+let audio;
+function beep(freq, len, type = "square") {
+  try {
+    audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = audio.createOscillator(), gain = audio.createGain();
+    osc.type = type; osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.07, audio.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + len);
+    osc.connect(gain).connect(audio.destination);
+    osc.start(); osc.stop(audio.currentTime + len);
+  } catch (err) {}
+}
+
+// ---------- Update ----------
+function update() {
+  frame++;
+  if (state !== "playing") return;
+
+  // Steering
+  robot.vx = (keys.right ? MOVE_SPEED : 0) - (keys.left ? MOVE_SPEED : 0);
+  robot.x += robot.vx;
+  // Screen wrap: leave one side, appear on the other
+  if (robot.x > W) robot.x = -robot.w;
+
+  // Falling
+  const prevBottom = robot.y + robot.h;
+  robot.vy += GRAVITY;
+  robot.y += robot.vy;
+
+  // Land on a cloud only while falling, and only from above
+  if (robot.vy > 0) {
+    for (const c of clouds) {
+      const bottom = robot.y + robot.h;
+      const overX = robot.x + robot.w > c.x + 4 && robot.x < c.x + c.w - 4;
+      if (overX && bottom >= c.y && bottom <= c.y + 6) {
+        robot.y = c.y - robot.h;
+        robot.vy = c.spring ? BOUNCE * 1.6 : BOUNCE;
+        beep(c.spring ? 880 : 520, 0.08);
+        break;
+      }
+    }
+  }
+
+  // Camera: when the robot climbs above the middle, scroll everything down
+  const screenY = robot.y - cameraY;
+  if (screenY < H * 0.4) cameraY = robot.y - H * 0.4;
+
+  // Score = highest point reached (in "meters")
+  score = Math.floor((H - 120 - robot.y) / 10);
+
+  // Remove clouds below the screen; add new ones above
+  clouds = clouds.filter(c => c.y - cameraY < H + 40);
+  let top = Math.min(...clouds.map(c => c.y));
+  while (top - cameraY > -60) { top -= randomGap(); clouds.push(makeCloud(top)); }
+
+  // Fell off the bottom?
+  if (robot.y - cameraY > H) gameOver();
+}
+
+function gameOver() {
+  state = "over";
+  frame = 0;
+  best = Math.max(best, score);
+  beep(180, 0.5, "sawtooth");
+}
+
+// ---------- Draw ----------
+function drawBackground() {
+  ctx.fillStyle = NAVY;
+  ctx.fillRect(0, 0, W, H);
+  // Stars that drift slowly as you climb
+  ctx.fillStyle = "#2a3c78";
+  for (let i = 0; i < 40; i++) {
+    const sx = (i * 97) % W;
+    const sy = ((i * 173 - cameraY * 0.3) % H + H) % H;
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+}
+
+function drawClouds() {
+  for (const c of clouds) {
+    const y = c.y - cameraY;
+    ctx.shadowColor = CYAN;
+    ctx.shadowBlur = 10;
+    ctx.fillStyle = "#c9fbff";
+    ctx.fillRect(c.x, y, c.w, CLOUD_H);
+    ctx.fillRect(c.x + 10, y - 6, c.w - 20, 6);      // puffy top
+    ctx.shadowBlur = 0;
+    if (c.spring) {                                   // pink spring pad
+      ctx.fillStyle = NEON_PINK;
+      ctx.fillRect(c.x + c.w / 2 - 9, y - 12, 18, 6);
+    }
+  }
+}
+
+function drawRobot() {
+  const x = robot.x, y = robot.y - cameraY, w = robot.w, h = robot.h;
+  ctx.fillStyle = "#7fd88f";
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = NEON_GREEN;
+  ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+  // Two eyes that look the way you're moving
+  const look = robot.vx > 0 ? 3 : robot.vx < 0 ? -3 : 0;
+  ctx.fillStyle = CYAN;
+  ctx.shadowColor = CYAN; ctx.shadowBlur = 8;
+  ctx.beginPath(); ctx.arc(x + 9 + look, y + 11, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(x + 21 + look, y + 11, 4, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0;
+  // Spring legs
+  ctx.fillStyle = "#9aa7c7";
+  ctx.fillRect(x + 6, y + h, 4, 5);
+  ctx.fillRect(x + w - 10, y + h, 4, 5);
+}
+
+function drawText(text, y, size, color) {
+  ctx.font = `bold ${size}px "Courier New", monospace`;
+  ctx.textAlign = "center";
+  ctx.fillStyle = color;
+  ctx.shadowColor = color; ctx.shadowBlur = 8;
+  ctx.fillText(text, W / 2, y);
+  ctx.shadowBlur = 0;
+}
+
+function drawHUD() {
+  if (state === "playing") {
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.textAlign = "left";
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(score + " m", 12, 30);
+  }
+  if (state === "ready") {
+    ctx.fillStyle = "rgba(11, 16, 32, 0.85)";
+    ctx.fillRect(20, H / 2 - 170, W - 40, 290);
+    drawText("CLOUD CLIMBER", H / 2 - 120, 36, CYAN);
+    drawText("LEFT / RIGHT to steer", H / 2 + 60, 18, NEON_GREEN);
+    drawText("Press SPACE to start", H / 2 + 88, 18, NEON_GREEN);
+  }
+  if (state === "over") {
+    ctx.fillStyle = "rgba(11, 16, 32, 0.85)";
+    ctx.fillRect(30, H / 2 - 120, W - 60, 240);
+    ctx.strokeStyle = NEON_PINK;
+    ctx.strokeRect(30, H / 2 - 120, W - 60, 240);
+    drawText("YOU FELL!", H / 2 - 60, 40, NEON_PINK);
+    drawText("Height: " + score + " m", H / 2, 24, "#ffffff");
+    drawText("Best: " + best + " m", H / 2 + 34, 20, CYAN);
+    if (frame > 30) drawText("SPACE / tap to retry", H / 2 + 90, 18, NEON_GREEN);
+  }
+}
+
+function loop() {
+  update();
+  drawBackground();
+  drawClouds();
+  drawRobot();
+  drawHUD();
+  requestAnimationFrame(loop);
+}
+
+resetGame();
+loop();
+</script>
+</body>
+</html>
